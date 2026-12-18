@@ -1,0 +1,21 @@
+# Build directories
+/build/
+/build-*/
+/cmake-build-*/
+
+# Editor and compiler artefacts
+*.user
+*.suo
+*.pdb
+*.ilk
+*.obj
+.vs/
+.idea/
+.vscode/
+
+# Python
+__pycache__/
+*.pyc
+
+# Local NNUE networks (never ship or commit large untrained/trained weights by accident)
+*.nnue
