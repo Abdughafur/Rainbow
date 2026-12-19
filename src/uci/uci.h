@@ -35,6 +35,8 @@ private:
     void cmdPonderHit();
     void cmdQuit();
     void cmdNewGame();
+    void cmdDebug(const std::vector<std::string>& tokens);
+    void cmdBench(const std::vector<std::string>& tokens);
     void ensureIdle();
     void sendLine(const std::string& line);
     void runSearch(Board root, SearchLimits limits);
@@ -55,7 +57,9 @@ private:
     int hashMB_ = 32;
     int threads_ = 1;
     int multiPV_ = 1;
+    int moveOverhead_ = 30;
     bool ponderEnabled_ = false;
+    bool debug_ = false;
     std::string evalFile_;
 };
 

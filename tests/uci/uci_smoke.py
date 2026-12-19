@@ -99,7 +99,7 @@ def main():
             if line == "uciok":
                 break
         option_lines = [l for l in seen if l.startswith("option name ")]
-        for name in ["Hash", "Threads", "Clear Hash", "MultiPV", "Ponder", "EvalFile"]:
+        for name in ["Hash", "Threads", "Clear Hash", "MultiPV", "Ponder", "Move Overhead", "EvalFile"]:
             check(any(l.startswith(f"option name {name} ") for l in option_lines),
                   f"missing UCI option {name}")
 
@@ -110,7 +110,12 @@ def main():
         engine.send("setoption name Threads value 2")
         engine.send("setoption name MultiPV value 3")
         engine.send("setoption name Ponder value true")
+        engine.send("setoption name Move Overhead value 20")
         engine.send("setoption name Clear Hash")
+        engine.send("debug on")
+        engine.expect_prefix("info string debug on", 5)
+        engine.send("debug off")
+        engine.expect_prefix("info string debug off", 5)
         engine.send("ucinewgame")
         engine.send("isready")
         engine.expect_prefix("readyok")
@@ -124,6 +129,7 @@ def main():
         check(any(" pv " in l for l in infos), "no principal variation in info")
         check(any("multipv 1" in l for l in infos), "MultiPV 1 line missing")
         check(any("multipv 3" in l for l in infos), "MultiPV 3 line missing")
+        check(any(" hashfull " in l for l in infos), "hashfull missing in info")
         check("nodes" in infos[-1] and "nps" in infos[-1] and "time" in infos[-1], "info fields missing")
         move = best.split()[1]
         check(move != "0000" and len(move) in (4, 5), f"bad bestmove {best}")
@@ -152,11 +158,42 @@ def main():
         _, best = engine.drain_until_bestmove(timeout=20)
         check(best.split()[1] != "0000", "node-limited search returned no move")
 
-        # Clock-based search.
+        # Clock-based search. With 1 s left and 10 ms increment, the move
+        # budget is small; the engine must finish well before the clock expires
+        # and must not return immediately.
         engine.send("position startpos")
+        started = time.time()
         engine.send("go wtime 1000 btime 1000 winc 10 binc 10")
-        _, best = engine.drain_until_bestmove(timeout=10)
+        clock_infos, best = engine.drain_until_bestmove(timeout=10)
+        clock_elapsed_ms = (time.time() - started) * 1000.0
         check(best.split()[1] != "0000", "timed search returned no move")
+        check(clock_elapsed_ms < 900.0, f"clock search took too long: {clock_elapsed_ms:.1f} ms")
+        check(clock_elapsed_ms >= 5.0, f"clock search returned too early: {clock_elapsed_ms:.1f} ms")
+        check(any("depth " in l for l in clock_infos), "timed search emitted no depth")
+
+        # Fixed movetime must respect the requested budget plus output latency.
+        engine.send("position startpos")
+        started = time.time()
+        engine.send("go movetime 250")
+        movetime_infos, best = engine.drain_until_bestmove(timeout=10)
+        movetime_elapsed_ms = (time.time() - started) * 1000.0
+        check(best.split()[1] != "0000", "movetime search returned no move")
+        check(movetime_elapsed_ms < 450.0, f"movetime search took too long: {movetime_elapsed_ms:.1f} ms")
+        check(movetime_elapsed_ms >= 50.0, f"movetime search returned too early: {movetime_elapsed_ms:.1f} ms")
+        check(any("depth " in l for l in movetime_infos), "movetime search emitted no depth")
+
+        # Built-in benchmark command, synchronous and UCI-clean.
+        engine.send("bench 4 1")
+        engine.send("isready")
+        bench_lines = []
+        while True:
+            line = engine.wait_for(lambda l: True, 60, "bench output")
+            if line.startswith("info string bench "):
+                bench_lines.append(line)
+            if line == "readyok":
+                break
+        check(any("bench position startpos" in l for l in bench_lines), "bench startpos line missing")
+        check(any("bench threads 1" in l for l in bench_lines), "bench summary missing")
 
         # Ponder, then ponderhit.
         engine.send("position startpos moves d2d4")

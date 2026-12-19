@@ -1,0 +1,97 @@
+Rainbow 0.1.1 UCI timing transcript (captured from build/bin/rainbow.exe on 2026-12-19)
+Lines prefixed with "> " are commands; lines prefixed with "< " are engine output.
+Lines prefixed with "# " are annotations added by the capture script.
+
+> uci
+< id name Rainbow 0.1.1
+< id author Rainbow Chess Engine contributors
+< option name Hash type spin default 32 min 1 max 65536
+< option name Threads type spin default 1 min 1 max 256
+< option name Clear Hash type button
+< option name MultiPV type spin default 1 min 1 max 8
+< option name Ponder type check default false
+< option name Move Overhead type spin default 30 min 0 max 5000
+< option name EvalFile type string default <empty>
+< uciok
+> setoption name Move Overhead value 30
+> position startpos
+# fixed movetime 250 ms with default 30 ms overhead
+> go movetime 250
+< info depth 1 seldepth 1 score cp 54 nodes 46 nps 252469 hashfull 0 time 1 pv b1c3
+< info depth 2 seldepth 2 score cp 10 nodes 184 nps 405554 hashfull 0 time 1 pv b1c3 b8c6
+< info depth 3 seldepth 3 score cp 54 nodes 1217 nps 976098 hashfull 0 time 1 pv b1c3 b8c6 g1f3
+< info depth 4 seldepth 6 score cp 10 nodes 2520 nps 693279 hashfull 1 time 3 pv b1c3 b8c6 g1f3 g8f6
+< info depth 5 seldepth 9 score cp 33 nodes 4217 nps 795900 hashfull 1 time 5 pv b1c3 b8c6 g1f3 g8f6 d2d4
+< info depth 6 seldepth 10 nodes 6623 nps 730765 hashfull 1 time 9 currmove e2e3 currmovenumber 5
+< info depth 6 seldepth 10 nodes 7414 nps 671825 hashfull 1 time 11 currmove a2a3 currmovenumber 9
+< info depth 6 seldepth 10 nodes 7701 nps 661603 hashfull 1 time 11 currmove h2h4 currmovenumber 13
+< info depth 6 seldepth 10 nodes 7929 nps 653313 hashfull 2 time 12 currmove g2g3 currmovenumber 17
+< info depth 6 seldepth 10 score cp 10 nodes 8088 nps 649445 hashfull 2 time 12 pv b1c3 b8c6 g1f3 g8f6 d2d4 d7d5
+< info depth 7 seldepth 10 nodes 13560 nps 670951 hashfull 2 time 20 currmove e2e4 currmovenumber 5
+< info depth 7 seldepth 10 nodes 14558 nps 682199 hashfull 2 time 21 currmove g1h3 currmovenumber 9
+< info depth 7 seldepth 10 nodes 14836 nps 675927 hashfull 3 time 21 currmove g2g3 currmovenumber 13
+< info depth 7 seldepth 10 nodes 15088 nps 670694 hashfull 3 time 22 currmove h2h3 currmovenumber 17
+< info depth 7 seldepth 10 score cp 26 nodes 15303 nps 666512 hashfull 3 time 22 pv b1c3 b8c6 g1f3 g8f6 d2d4 d7d5 c1f4
+< info depth 8 seldepth 14 nodes 27637 nps 648230 hashfull 3 time 42 currmove b1a3 currmovenumber 5
+< info depth 8 seldepth 14 nodes 32686 nps 663160 hashfull 3 time 49 currmove a2a3 currmovenumber 9
+< info depth 8 seldepth 14 nodes 37187 nps 684564 hashfull 5 time 54 currmove g2g4 currmovenumber 13
+< info depth 8 seldepth 14 nodes 41960 nps 693053 hashfull 5 time 60 currmove f2f4 currmovenumber 17
+< info depth 8 seldepth 14 score cp 10 nodes 44880 nps 705569 hashfull 5 time 63 pv b1c3 b8c6 g1f3 g8f6 d2d4 d7d5 c1f4 c8f5
+< info depth 9 seldepth 16 nodes 66249 nps 698818 hashfull 5 time 94 currmove e2e3 currmovenumber 5
+< info depth 9 seldepth 16 nodes 70248 nps 704448 hashfull 6 time 99 currmove a2a4 currmovenumber 9
+< info depth 9 seldepth 16 nodes 71570 nps 695822 hashfull 6 time 102 currmove b1a3 currmovenumber 13
+< info depth 9 seldepth 16 nodes 72524 nps 692934 hashfull 6 time 104 currmove g2g3 currmovenumber 17
+< info depth 9 seldepth 16 score cp 25 nodes 73612 nps 691609 hashfull 6 time 106 pv b1c3 g8f6 g1f3 e7e6 e2e4 b8c6 e4e5 f6d5 c3d5 e6d5
+< info depth 10 seldepth 19 nodes 109797 nps 668632 hashfull 8 time 164 currmove f2f4 currmovenumber 5
+< info depth 10 seldepth 19 nodes 118445 nps 665398 hashfull 8 time 178 currmove e2e3 currmovenumber 9
+< info depth 10 seldepth 19 nodes 129879 nps 671059 hashfull 11 time 193 currmove g2g3 currmovenumber 13
+< info depth 10 seldepth 19 nodes 144225 nps 677744 hashfull 12 time 212 currmove a2a4 currmovenumber 17
+< info depth 10 seldepth 19 score cp 10 nodes 148507 nps 679693 hashfull 12 time 218 pv b1c3 g8f6 g1f3 b8c6 d2d4 d7d5 c1f4 c8f5 e2e3 e7e6
+< bestmove b1c3
+# measured wall time: 220.0 ms; bestmove: bestmove b1c3
+> position startpos
+# clock 1000 ms, increment 10 ms, side to move
+> go wtime 1000 btime 1000 winc 10 binc 10
+< info depth 1 seldepth 1 score cp 54 nodes 40 nps 335008 hashfull 12 time 1 pv b1c3
+< info depth 2 seldepth 2 score cp 10 nodes 112 nps 344297 hashfull 12 time 1 pv b1c3 g8f6
+< info depth 3 seldepth 3 score cp 54 nodes 218 nps 315667 hashfull 12 time 1 pv b1c3 g8f6 g1f3
+< info depth 4 seldepth 4 score cp 10 nodes 618 nps 411068 hashfull 12 time 1 pv b1c3 g8f6 g1f3 b8c6
+< info depth 5 seldepth 9 score cp 33 nodes 993 nps 399436 hashfull 12 time 2 pv b1c3 g8f6 g1f3 b8c6 d2d4
+< info depth 6 seldepth 9 nodes 1139 nps 425682 hashfull 12 time 2 currmove h2h4 currmovenumber 5
+< info depth 6 seldepth 9 nodes 1146 nps 423409 hashfull 12 time 2 currmove c2c4 currmovenumber 9
+< info depth 6 seldepth 9 nodes 1150 nps 422328 hashfull 12 time 2 currmove e2e4 currmovenumber 13
+< info depth 6 seldepth 9 nodes 1154 nps 421306 hashfull 12 time 2 currmove b1a3 currmovenumber 17
+< info depth 6 seldepth 9 score cp 10 nodes 1158 nps 420525 hashfull 12 time 2 pv b1c3 g8f6 g1f3 b8c6 d2d4 d7d5
+< info depth 7 seldepth 9 nodes 1811 nps 503839 hashfull 12 time 3 currmove d2d3 currmovenumber 5
+< info depth 7 seldepth 9 nodes 1815 nps 501021 hashfull 12 time 3 currmove h2h3 currmovenumber 9
+< info depth 7 seldepth 9 nodes 1819 nps 499862 hashfull 12 time 3 currmove b1a3 currmovenumber 13
+< info depth 7 seldepth 9 nodes 1824 nps 498102 hashfull 12 time 3 currmove b2b3 currmovenumber 17
+< info depth 7 seldepth 9 score cp 26 nodes 1829 nps 496673 hashfull 12 time 3 pv b1c3 g8f6 g1f3 b8c6 d2d4 d7d5 c1f4
+< info depth 8 seldepth 10 nodes 2528 nps 542687 hashfull 12 time 4 currmove h2h4 currmovenumber 5
+< info depth 8 seldepth 10 nodes 2535 nps 540557 hashfull 12 time 4 currmove c2c4 currmovenumber 9
+< info depth 8 seldepth 10 nodes 2539 nps 539524 hashfull 12 time 4 currmove e2e4 currmovenumber 13
+< info depth 8 seldepth 10 nodes 2543 nps 538748 hashfull 12 time 4 currmove b2b4 currmovenumber 17
+< info depth 8 seldepth 10 score cp 10 nodes 2549 nps 537672 hashfull 12 time 4 pv b1c3 g8f6 g1f3 b8c6 d2d4 d7d5 c1f4 c8f5
+< info depth 9 seldepth 16 nodes 5169 nps 506218 hashfull 12 time 10 currmove d2d3 currmovenumber 5
+< info depth 9 seldepth 16 nodes 5173 nps 504825 hashfull 12 time 10 currmove h2h3 currmovenumber 9
+< info depth 9 seldepth 16 nodes 5178 nps 504535 hashfull 12 time 10 currmove h2h4 currmovenumber 13
+< info depth 9 seldepth 16 nodes 5182 nps 504370 hashfull 12 time 10 currmove b2b3 currmovenumber 17
+< info depth 9 seldepth 16 score cp 26 nodes 5188 nps 504281 hashfull 12 time 10 pv b1c3 b8c6 g1f3 e7e6 d2d4 d7d5 c1f4 f8d6 d1d2
+< info depth 10 seldepth 16 nodes 11543 nps 635547 hashfull 12 time 18 currmove h2h4 currmovenumber 5
+< info depth 10 seldepth 16 nodes 11550 nps 634340 hashfull 12 time 18 currmove c2c4 currmovenumber 9
+< info depth 10 seldepth 16 nodes 11554 nps 634054 hashfull 12 time 18 currmove e2e4 currmovenumber 13
+< info depth 10 seldepth 16 nodes 11558 nps 633898 hashfull 12 time 18 currmove b2b4 currmovenumber 17
+< info depth 10 seldepth 16 score cp 10 nodes 11565 nps 633795 hashfull 12 time 18 pv b1c3 b8c6 g1f3 g8f6 d2d4 d7d5 c1f4 c8f5 e2e3 e7e6
+< bestmove b1c3
+# measured wall time: 41.9 ms; bestmove: bestmove b1c3
+> position startpos
+# infinite search, then stop after depth 4 is reported
+> go infinite
+< info depth 1 seldepth 1 score cp 54 nodes 40 nps 319488 hashfull 14 time 1 pv b1c3
+< info depth 2 seldepth 2 score cp 10 nodes 112 nps 459958 hashfull 14 time 1 pv b1c3 b8c6
+< info depth 3 seldepth 3 score cp 54 nodes 218 nps 552738 hashfull 14 time 1 pv b1c3 b8c6 g1f3
+< info depth 4 seldepth 4 score cp 10 nodes 475 nps 807823 hashfull 14 time 1 pv b1c3 b8c6 g1f3 g8f6
+> stop
+< bestmove b1c3
+# stop-to-bestmove wall time: 1.7 ms total; bestmove: bestmove b1c3
+> quit

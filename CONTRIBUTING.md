@@ -31,14 +31,20 @@ correctness, clarity or measured playing strength are welcome.
 ## Testing tools
 
 - `rainbow_tests.exe`: unit tests for attacks, FEN, hashing, make/unmake,
-  draws, evaluation, transposition table, NNUE loading and search.
+  draws, evaluation, SEE, move ordering, time manager, transposition table,
+  NNUE loading and search.
 - `rainbow_perft.exe --suite`: reference perft suite.
 - `rainbow_perft.exe "<fen>" <depth>`: divide output for debugging.
 - `rainbow_regression.exe`: long make/unmake, castling, en passant, promotion
   and tactical regression checks.
+- `rainbow_tactical.exe`: forced tactical positions at fixed depth.
 - `python tests/uci/uci_smoke.py <engine>`: UCI integration test. It needs
   Python 3 (standard library only).
-- `rainbow_bench.exe [depth] [threads]`: fixed-depth benchmark.
+- `rainbow_bench.exe [depth] [threads]`: fixed-depth benchmark. The engine
+  also accepts the synchronous UCI command `bench [depth] [threads]`.
+- `python match/run_match.py`: balanced match and self-play runner with PGN,
+  logs and an approximate Elo interval. It needs the optional `python-chess`
+  package; the engine itself does not depend on Python.
 
 ## License
 

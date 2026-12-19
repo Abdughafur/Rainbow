@@ -4,6 +4,7 @@
 #include "evaluation/pawn_structure.h"
 
 #include <algorithm>
+#include <cstdlib>
 
 namespace rainbow {
 
@@ -139,17 +140,32 @@ constexpr int PST_EG[6][64] = {
       -50,-30,-30,-30,-30,-30,-30,-50}
 };
 
-// Tapered tables combined with material for fast lookup where useful.
 constexpr int pstIndex(Color c, Square sq) { return c == WHITE ? (sq ^ 56) : sq; }
 
-EvalTerms evaluateColor(const Board& board, Color color) {
+int relativeRank(Color c, Square sq) {
+    return c == WHITE ? rankOf(sq) : 7 - rankOf(sq);
+}
+
+Bitboard pawnAttackMap(const Board& board, Color color) {
+    Bitboard map = 0;
+    Bitboard pawns = board.pieces(color, PAWN);
+    while(pawns) {
+        map |= pawnAttacks(color, popLSBSquare(pawns));
+    }
+    return map;
+}
+
+EvalTerms evaluateColor(const Board& board, Color color, Bitboard ownPawnAttacks,
+                        Bitboard enemyPawnAttacks) {
     EvalTerms total;
     const Color enemy = ~color;
     const Bitboard ownOcc = board.pieces(color);
     const Bitboard occupied = board.occupied();
 
-    // Material, piece-square tables, bishop pair and mobility.
+    // Material, piece-square tables, bishop pair, mobility, outposts and
+    // rook coordination.
     int bishops = 0;
+    bool connectedRooks = false;
     for(int ptInt = PAWN; ptInt <= KING; ++ptInt) {
         const PieceType pt = static_cast<PieceType>(ptInt);
         Bitboard pieces = board.pieces(color, pt);
@@ -164,6 +180,17 @@ EvalTerms evaluateColor(const Board& board, Color color) {
                 const int mobility = popcount(pieceAttacks(pt, sq, occupied) & ~ownOcc);
                 total.mg += MobilityMG[pt] * mobility;
                 total.eg += MobilityEG[pt] * mobility;
+
+                // Outpost: a minor piece on an advanced central square that no
+                // enemy pawn can attack and that a friendly pawn defends.
+                if(pt == KNIGHT || pt == BISHOP) {
+                    const int rel = relativeRank(color, sq);
+                    if(rel >= 3 && rel <= 5 && !testBit(enemyPawnAttacks, sq) &&
+                       testBit(ownPawnAttacks, sq)) {
+                        total.mg += pt == KNIGHT ? 22 : 10;
+                        total.eg += pt == KNIGHT ? 12 : 8;
+                    }
+                }
             }
         }
     }
@@ -172,7 +199,7 @@ EvalTerms evaluateColor(const Board& board, Color color) {
         total.eg += 45;
     }
 
-    // Rook activity on open and semi-open files.
+    // Rook activity: open/semi-open files, seventh rank and connected rooks.
     Bitboard rooks = board.pieces(color, ROOK);
     while(rooks) {
         const Square sq = popLSBSquare(rooks);
@@ -186,6 +213,15 @@ EvalTerms evaluateColor(const Board& board, Color color) {
                 total.eg += 6;
             }
         }
+        if(relativeRank(color, sq) == 6) {
+            total.mg += 15;
+            total.eg += 25;
+        }
+        if(!connectedRooks && (rookAttacks(sq, occupied) & (board.pieces(color, ROOK) & ~squareBB(sq)))) {
+            total.mg += 10;
+            total.eg += 8;
+            connectedRooks = true;
+        }
     }
 
     // Space: advanced central pawns restrict the opponent.
@@ -193,9 +229,8 @@ EvalTerms evaluateColor(const Board& board, Color color) {
     while(pawns) {
         const Square sq = popLSBSquare(pawns);
         const int f = fileOf(sq);
-        const int r = rankOf(sq);
-        const int relRank = color == WHITE ? r : 7 - r;
-        if(f >= 2 && f <= 5 && relRank >= 3 && relRank <= 5) {
+        const int rel = relativeRank(color, sq);
+        if(f >= 2 && f <= 5 && rel >= 3 && rel <= 5) {
             total.mg += 8;
             total.eg += 3;
         }
@@ -207,17 +242,49 @@ EvalTerms evaluateColor(const Board& board, Color color) {
     return total;
 }
 
+// Endgame mop-up term: with a lone defending king against heavy material, the
+// stronger side is rewarded for driving the king to the edge and bringing its
+// own king close. This helps convert won endgames and find mates faster.
+int mopUpBonus(const Board& board, Color strong) {
+    const Color weak = ~strong;
+    const Bitboard weakMen = board.pieces(weak, PAWN) | board.pieces(weak, KNIGHT) |
+                             board.pieces(weak, BISHOP) | board.pieces(weak, ROOK) |
+                             board.pieces(weak, QUEEN);
+    if(weakMen != 0) return 0;
+    const Bitboard heavy = board.pieces(strong, QUEEN) | board.pieces(strong, ROOK);
+    if(heavy == 0) return 0;
+
+    const Square weakKing = board.kingSquare(weak);
+    const Square strongKing = board.kingSquare(strong);
+    if(!isValidSquare(weakKing) || !isValidSquare(strongKing)) return 0;
+
+    const int edgeDistance = std::min(fileOf(weakKing), 7 - fileOf(weakKing)) +
+                             std::min(rankOf(weakKing), 7 - rankOf(weakKing));
+    const int kingDistance = std::abs(fileOf(weakKing) - fileOf(strongKing)) +
+                             std::abs(rankOf(weakKing) - rankOf(strongKing));
+    return (6 - edgeDistance) * 18 + (14 - kingDistance) * 8;
+}
+
 } // namespace
 
 int Evaluator::evaluateWhite(const Board& board) const {
     if(network_.loaded()) return network_.evaluateWhite(board);
 
-    const EvalTerms white = evaluateColor(board, WHITE);
-    const EvalTerms black = evaluateColor(board, BLACK);
+    // Pawn attack maps are shared by both colours instead of being rebuilt for
+    // every evaluation term.
+    const Bitboard whitePawnAttacks = pawnAttackMap(board, WHITE);
+    const Bitboard blackPawnAttacks = pawnAttackMap(board, BLACK);
+    const EvalTerms white = evaluateColor(board, WHITE, whitePawnAttacks, blackPawnAttacks);
+    const EvalTerms black = evaluateColor(board, BLACK, blackPawnAttacks, whitePawnAttacks);
     const int phase = std::clamp(gamePhase(board), 0, TotalPhase);
     const int mg = white.mg - black.mg;
     const int eg = white.eg - black.eg;
     int score = (mg * phase + eg * (TotalPhase - phase)) / TotalPhase;
+
+    // Endgame conversion term applies mainly in low-phase positions.
+    const int mop = mopUpBonus(board, WHITE) - mopUpBonus(board, BLACK);
+    score += mop * (TotalPhase - phase) / TotalPhase;
+
     // Small side-to-move bonus (tempo).
     score += board.sideToMove() == WHITE ? 10 : -10;
     return score;

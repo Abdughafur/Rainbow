@@ -3,19 +3,22 @@
 /build-*/
 /cmake-build-*/
 
+# Local tools and IDE
+/.freebuff/
+.vs/
+.idea/
+.vscode/
+
 # Editor and compiler artefacts
 *.user
 *.suo
 *.pdb
 *.ilk
 *.obj
-.vs/
-.idea/
-.vscode/
 
 # Python
 __pycache__/
-*.pyc
+*.py[cod]
 
-# Local NNUE networks (never ship or commit large untrained/trained weights by accident)
+# Local NNUE networks
 *.nnue

@@ -3,7 +3,9 @@
 #include "evaluation/evaluate.h"
 #include "movegen/movegen.h"
 #include "position/position.h"
+#include "search/move_ordering.h"
 #include "search/search.h"
+#include "search/time_manager.h"
 #include "transposition/transposition_table.h"
 
 #include <cmath>
@@ -205,6 +207,37 @@ void testEvaluation() {
     // Material balance is reflected in the right direction.
     CHECK(b.setFromFen("4k3/8/8/8/8/8/8/4K2R w - - 0 1"));
     CHECK(eval.evaluateWhite(b) > 300);
+
+    // Tempo: the same position with the other side to move differs by twice
+    // the tempo bonus from white's point of view.
+    CHECK(b.setFromFen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"));
+    const int whiteToMove = eval.evaluateWhite(b);
+    CHECK(b.setFromFen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR b KQkq - 0 1"));
+    CHECK_EQ(eval.evaluateWhite(b), whiteToMove - 20);
+
+    // Connected passers should be worth more than two isolated passers with
+    // the same material and king placement.
+    CHECK(b.setFromFen("4k3/8/8/2PP4/8/8/8/4K3 w - - 0 1"));
+    const int connected = eval.evaluateWhite(b);
+    CHECK(b.setFromFen("4k3/8/8/P3P3/8/8/8/4K3 w - - 0 1"));
+    const int isolated = eval.evaluateWhite(b);
+    CHECK(connected > isolated);
+
+    // Endgame mop-up: a lone king near the edge and close to the attacking
+    // king should score higher than a central lone king.
+    CHECK(b.setFromFen("8/k7/8/8/8/8/8/3QK3 w - - 0 1"));
+    const int cornered = eval.evaluateWhite(b);
+    CHECK(b.setFromFen("8/8/8/4k3/8/8/8/3QK3 w - - 0 1"));
+    const int central = eval.evaluateWhite(b);
+    CHECK(cornered > central);
+
+    // Evaluation must be mirrored for the black side and return side-to-move
+    // relative scores.
+    CHECK(b.setFromFen("r1bqkbnr/pppp1ppp/2n5/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4"));
+    const int whiteView = eval.evaluateWhite(b);
+    CHECK_EQ(eval.evaluate(b), whiteView);
+    CHECK(b.setFromFen("r1bqkbnr/pppp1ppp/2n5/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R b KQkq - 4 4"));
+    CHECK_EQ(eval.evaluate(b), -eval.evaluateWhite(b));
 }
 
 void testTranspositionTable() {
@@ -225,6 +258,110 @@ void testTranspositionTable() {
     CHECK(p.bound == BOUND_EXACT);
     CHECK_EQ(p.move.raw16(), best.raw16());
     CHECK(!tt.probe(key ^ 0x8000000000000000ULL).hit);
+    CHECK(tt.hashfull() >= 0 && tt.hashfull() <= 1000);
+    tt.clear();
+    CHECK_EQ(tt.hashfull(), 0);
+}
+
+void testSee() {
+    Board b;
+    // A rook takes a defended pawn: 100 - 500 = -400.
+    CHECK(b.setFromFen("3r2k1/8/8/8/8/8/3p4/3R2K1 w - - 0 1"));
+    const Square d1 = makeSquare(3, 0), d2 = makeSquare(3, 1);
+    const Move rxd2 = Move::make(d1, d2, NO_PIECE_TYPE, FLAG_CAPTURE);
+    CHECK_EQ(staticExchangeEvaluation(b, rxd2), -400);
+
+    // An undefended pawn capture and an en passant capture win a pawn.
+    CHECK(b.setFromFen("4k3/8/8/4p3/3P4/8/8/4K3 w - - 0 1"));
+    CHECK_EQ(staticExchangeEvaluation(b, Move::make(makeSquare(3, 3), makeSquare(4, 4),
+                                                   NO_PIECE_TYPE, FLAG_CAPTURE)), 100);
+    CHECK(b.setFromFen("4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1"));
+    CHECK_EQ(staticExchangeEvaluation(b, Move::make(makeSquare(4, 4), makeSquare(3, 5),
+                                                   NO_PIECE_TYPE, FLAG_CAPTURE | FLAG_EN_PASSANT)), 100);
+
+    // A defended pawn capture is an equal exchange.
+    CHECK(b.setFromFen("4k3/8/5p2/4p3/3P4/8/8/4K3 w - - 0 1"));
+    CHECK_EQ(staticExchangeEvaluation(b, Move::make(makeSquare(3, 3), makeSquare(4, 4),
+                                                   NO_PIECE_TYPE, FLAG_CAPTURE)), 0);
+
+    // A quiet promotion gains the difference between the promoted piece and
+    // the pawn. A quiet non-promotion move has zero exchange value.
+    CHECK(b.setFromFen("4k3/P7/8/8/8/8/8/4K3 w - - 0 1"));
+    CHECK(staticExchangeEvaluation(b, Move::make(makeSquare(0, 6), makeSquare(0, 7), QUEEN,
+                                                FLAG_PROMOTION)) >= 700);
+    CHECK(b.setFromFen("4k3/8/8/8/8/8/8/4K3 w - - 0 1"));
+    CHECK_EQ(staticExchangeEvaluation(b, Move::make(makeSquare(4, 0), makeSquare(4, 1))), 0);
+}
+
+void testMoveOrdering() {
+    Board b;
+    b.setStartPosition();
+    MoveOrderer orderer;
+    const Move quiet = Move::make(makeSquare(6, 0), makeSquare(5, 2)); // Ng1-f3
+    const Move push = Move::make(makeSquare(4, 1), makeSquare(4, 3), NO_PIECE_TYPE,
+                                 FLAG_DOUBLE_PUSH); // e2-e4
+    const int quietBefore = orderer.score(b, quiet, Move::none(), 0);
+    CHECK(orderer.score(b, push, Move::none(), 0) == quietBefore);
+    CHECK_EQ(orderer.score(b, quiet, quiet, 0), MoveOrderer::TT_SCORE);
+
+    orderer.updateQuiet(b, quiet, 4, 3, Move::none());
+    const int quietAfter = orderer.score(b, quiet, Move::none(), 3);
+    CHECK(quietAfter > quietBefore);
+    CHECK_EQ(quietAfter, MoveOrderer::KILLER_1);
+
+    // Countermove: a quiet cutoff is remembered against the previous move.
+    const Move prev = Move::make(makeSquare(0, 6), makeSquare(0, 5)); // a7-a6
+    const Move reply = Move::make(makeSquare(3, 1), makeSquare(3, 3), NO_PIECE_TYPE,
+                                  FLAG_DOUBLE_PUSH); // d2-d4
+    orderer.updateQuiet(b, reply, 3, 1, prev);
+    CHECK_EQ(orderer.score(b, reply, Move::none(), 0, prev), MoveOrderer::COUNTERMOVE);
+}
+
+void testTimeManager() {
+    TimeManager tm;
+    SearchLimits limits;
+    limits.movetime = 1000;
+    tm.configure(limits, 30);
+    TimeDeadlines d = tm.calculate(0, false);
+    CHECK_EQ(d.allocationNs, 970'000'000ULL);
+    CHECK_EQ(d.hardNs, 970'000'000ULL);
+    CHECK_EQ(d.softNs, d.hardNs);
+    CHECK(tm.shouldStartNextIteration(0, d.hardNs, 0));
+
+    limits.movetime = 10;
+    tm.configure(limits, 30);
+    d = tm.calculate(0, false);
+    CHECK(d.hardNs > 0);
+    CHECK(d.hardNs < 10'000'000ULL);
+
+    limits = SearchLimits{};
+    limits.wtime = 1000;
+    limits.winc = 0;
+    limits.movestogo = 0;
+    tm.configure(limits, 30);
+    d = tm.calculate(0, false);
+    CHECK(d.allocationNs > 0);
+    CHECK(d.softNs < d.hardNs);
+    CHECK(d.hardNs < d.allocationNs);
+    CHECK(d.hardNs < 970'000'000ULL);
+    CHECK(tm.hasClockLimit());
+
+    const std::uint64_t stableSoft =
+        tm.dynamicSoft(0, d.softNs, d.hardNs, d.allocationNs, 8, true, true);
+    const std::uint64_t unstableSoft =
+        tm.dynamicSoft(0, d.softNs, d.hardNs, d.allocationNs, 8, false, false);
+    CHECK(stableSoft > unstableSoft);
+    CHECK(stableSoft <= d.hardNs);
+
+    CHECK(!tm.shouldStartNextIteration(d.hardNs - 100'000ULL, d.hardNs, 2'000'000ULL));
+    CHECK(tm.shouldStartNextIteration(0, d.hardNs, 1'000'000ULL));
+
+    limits = SearchLimits{};
+    limits.infinite = true;
+    tm.configure(limits, 30);
+    d = tm.calculate(0, false);
+    CHECK_EQ(d.hardNs, 0);
+    CHECK_EQ(d.softNs, 0);
 }
 
 void writeU32(std::vector<unsigned char>& out, std::uint32_t v) {
@@ -296,6 +433,7 @@ void testSearch() {
     bool foundMate = false;
     for(const std::string& info : infos) {
         if(info.find("score mate 1") != std::string::npos) foundMate = true;
+        CHECK(info.find(" hashfull ") != std::string::npos);
         CHECK(info.rfind("info ", 0) == 0);
     }
     CHECK(foundMate);
@@ -343,6 +481,9 @@ int runAll() {
     testDrawRules();
     testEvaluation();
     testTranspositionTable();
+    testSee();
+    testMoveOrdering();
+    testTimeManager();
     testNnue();
     testSearch();
 

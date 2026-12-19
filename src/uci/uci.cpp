@@ -5,6 +5,8 @@
 #include <algorithm>
 #include <cctype>
 #include <charconv>
+#include <chrono>
+#include <cstdint>
 #include <iostream>
 #include <sstream>
 
@@ -12,7 +14,7 @@ namespace rainbow {
 
 namespace {
 
-constexpr const char* ENGINE_NAME = "Rainbow 0.1.0";
+constexpr const char* ENGINE_NAME = "Rainbow 0.1.1";
 constexpr const char* ENGINE_AUTHOR = "Rainbow Chess Engine contributors";
 
 bool parseInt(const std::string& text, long long& out) {
@@ -90,6 +92,8 @@ void UCI::handleCommand(const std::string& line) {
     else if(cmd == "stop") cmdStop();
     else if(cmd == "ponderhit") cmdPonderHit();
     else if(cmd == "ucinewgame") cmdNewGame();
+    else if(cmd == "debug") cmdDebug(tokens);
+    else if(cmd == "bench") cmdBench(tokens);
     else if(cmd == "quit") cmdQuit();
     // Unknown commands are ignored, as required for robustness with GUIs.
 }
@@ -102,6 +106,7 @@ void UCI::cmdUci() {
     sendLine("option name Clear Hash type button");
     sendLine("option name MultiPV type spin default 1 min 1 max 8");
     sendLine("option name Ponder type check default false");
+    sendLine("option name Move Overhead type spin default 30 min 0 max 5000");
     sendLine("option name EvalFile type string default <empty>");
     sendLine("uciok");
 }
@@ -112,7 +117,7 @@ void UCI::cmdIsReady() {
 }
 
 void UCI::cmdSetOption(const std::vector<std::string>& tokens) {
-    if(tokens.size() < 5 || lower(tokens[1]) != "name") return;
+    if(tokens.size() < 3 || lower(tokens[1]) != "name") return;
 
     std::size_t i = 2;
     std::string name;
@@ -160,6 +165,12 @@ void UCI::cmdSetOption(const std::vector<std::string>& tokens) {
     }
     if(name == "ponder") {
         ponderEnabled_ = (lowerValue == "true");
+        return;
+    }
+    if(name == "move overhead") {
+        long long v = 0;
+        if(!parseInt(value, v)) return;
+        moveOverhead_ = static_cast<int>(std::clamp<long long>(v, 0, 5000));
         return;
     }
     if(name == "evalfile") {
@@ -265,6 +276,7 @@ void UCI::cmdGo(const std::vector<std::string>& tokens) {
         // fields only.
     }
     if(!anyLimit && limits.wtime == 0 && limits.btime == 0) limits.infinite = true;
+    limits.moveOverhead = moveOverhead_;
 
     const Board root = board_;
     if(searchThread_.joinable()) searchThread_.join();
@@ -293,6 +305,85 @@ void UCI::cmdNewGame() {
     ensureIdle();
     tt_.clear();
     board_.setStartPosition();
+}
+
+void UCI::cmdDebug(const std::vector<std::string>& tokens) {
+    if(tokens.size() < 2) return;
+    const std::string mode = lower(tokens[1]);
+    if(mode == "on") {
+        debug_ = true;
+        sendLine("info string debug on");
+    } else if(mode == "off") {
+        debug_ = false;
+        sendLine("info string debug off");
+    }
+}
+
+void UCI::cmdBench(const std::vector<std::string>& tokens) {
+    ensureIdle();
+    long long depthValue = 8;
+    long long threadValue = 1;
+    if(tokens.size() >= 2) parseInt(tokens[1], depthValue);
+    if(tokens.size() >= 3) parseInt(tokens[2], threadValue);
+    const int depth = static_cast<int>(std::clamp<long long>(depthValue, 1, 32));
+    const int threads = static_cast<int>(std::clamp<long long>(threadValue, 1, 256));
+
+    struct BenchPosition {
+        const char* name;
+        const char* fen;
+    };
+    static constexpr BenchPosition Positions[] = {
+        {"startpos", "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"},
+        {"kiwipete", "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1"},
+        {"endgame", "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1"},
+        {"middlegame", "r4rk1/1pp1qppp/p1np1n2/2b1p1B1/2B1P1b1/P1NP1N2/1PP1QPPP/R4RK1 w - - 0 10"},
+    };
+
+    const std::size_t previousHashMB = tt_.sizeMB();
+    const int previousThreads = manager_.threads();
+    tt_.resize(64);
+    tt_.clear();
+    manager_.setThreads(threads);
+
+    std::uint64_t totalNodes = 0;
+    std::uint64_t totalMs = 0;
+    for(const BenchPosition& pos : Positions) {
+        Board root;
+        if(!root.setFromFen(pos.fen)) continue;
+        SearchLimits limits;
+        limits.depth = depth;
+        std::uint64_t lastNodes = 0;
+        const auto start = std::chrono::steady_clock::now();
+        manager_.search(root, limits, 1, [&](const std::string& line) {
+            const std::size_t p = line.find(" nodes ");
+            if(p != std::string::npos) {
+                try {
+                    lastNodes = std::stoull(line.substr(p + 7));
+                } catch(...) {
+                }
+            }
+        });
+        const std::uint64_t ms = static_cast<std::uint64_t>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - start)
+                .count());
+        totalNodes += lastNodes;
+        totalMs += ms;
+        sendLine(std::string("info string bench position ") + pos.name + " depth " +
+                 std::to_string(depth) + " bestmove " + moveToString(manager_.bestMove()) +
+                 " nodes " + std::to_string(lastNodes) + " time " + std::to_string(ms) + "ms");
+    }
+    const double seconds = static_cast<double>(totalMs) / 1000.0;
+    const std::uint64_t nps = seconds > 0.0
+                                  ? static_cast<std::uint64_t>(static_cast<double>(totalNodes) / seconds)
+                                  : 0;
+    sendLine("info string bench threads " + std::to_string(threads) + " hash 64 depth " +
+             std::to_string(depth) + " nodes " + std::to_string(totalNodes) + " time " +
+             std::to_string(totalMs) + "ms nps " + std::to_string(nps));
+
+    manager_.setThreads(previousThreads);
+    tt_.resize(previousHashMB);
+    tt_.clear();
 }
 
 void UCI::cmdQuit() {

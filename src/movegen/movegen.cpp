@@ -111,7 +111,7 @@ void generatePseudoLegal(const Board& board, MoveList& out) {
     }
 }
 
-MoveList generateLegal(Board board) {
+MoveList generateLegal(Board& board) {
     MoveList pseudo;
     generatePseudoLegal(board, pseudo);
     MoveList legal;
@@ -124,6 +124,11 @@ MoveList generateLegal(Board board) {
         if(legalMove) legal.add(m);
     }
     return legal;
+}
+
+MoveList generateLegal(const Board& board) {
+    Board copy = board;
+    return generateLegal(copy);
 }
 
 Move findLegalMove(const Board& board, Move candidate) {

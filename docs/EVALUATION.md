@@ -4,8 +4,9 @@
 
 Rainbow's default evaluation is classical and tapered. Every term is computed
 for both colours; the white score is `white_terms - black_terms`, interpolated
-between middlegame and endgame by phase, with a small tempo bonus. The
-evaluator returns a score from the side to move's point of view.
+between middlegame and endgame by phase, with a small tempo bonus and a
+phase-scaled endgame mop-up term. The evaluator returns a score from the side
+to move's point of view.
 
 Phase weights are knight 1, bishop 1, rook 2, queen 4. The starting position
 has phase 24. Interpolation:
@@ -13,6 +14,9 @@ has phase 24. Interpolation:
 ```
 score = (mg * phase + eg * (24 - phase)) / 24
 ```
+
+Pawn attack maps for both colours are built once per evaluation and shared by
+the piece, pawn and king-safety terms.
 
 The evaluator is a class (`Evaluator`) with a private optional NNUE network.
 The public `evaluate(board)` returns side-to-move centipawns. The search calls
@@ -56,30 +60,51 @@ occupied by its own pieces, multiplied by a per-piece weight:
 
 Two or more bishops receive +30 middlegame and +45 endgame.
 
+## Outposts
+
+A knight or bishop on relative rank 3-5 (using the side's own perspective) that
+is not attacked by any enemy pawn and is defended by a friendly pawn receives:
+
+- knight: +22 MG, +12 EG;
+- bishop: +10 MG, +8 EG.
+
 ## Rook activity
 
 For each rook, look at its file's pawns:
 
 - no friendly pawns and no enemy pawns (open file): +20 MG, +12 EG;
-- no friendly pawns but enemy pawns present (semi-open file): +10 MG, +6 EG.
+- no friendly pawns but enemy pawns present (semi-open file): +10 MG, +6 EG;
+- rook on the opponent's second rank (relative rank 7, index 6): +15 MG,
+  +25 EG;
+- connected rooks (two friendly rooks attack each other along a rank or file):
+  +10 MG, +8 EG once per side.
 
 ## Pawn structure
 
 `src/evaluation/pawn_structure.cpp`:
 
-- Doubled pawn: -12 MG, -24 EG for each pawn on a file with another friendly
-  pawn (so a doubled pair costs twice the listed value).
+- Doubled pawn: -12 MG, -24 EG for each extra pawn on a file beyond the first.
 - Isolated pawn: -14 MG, -18 EG when no friendly pawn is on an adjacent file.
+- Pawn islands: -8 MG, -12 EG for each island beyond the first (islands are
+  groups of adjacent files containing at least one friendly pawn).
+- Supported pawn: +4 MG, +2 EG when a friendly pawn defends the pawn's square.
+- Connected passed pawn: +10 MG, +22 EG when an adjacent-file friendly pawn is
+  within one relative rank of the passer.
 - Passed pawn: no enemy pawn on the same or adjacent file ahead of it. Bonus by
   relative rank:
 
 | Relative rank | 2 | 3 | 4 | 5 | 6 | 7 |
 |---|---:|---:|---:|---:|---:|---:|
-| MG | 2 | 6 | 12 | 24 | 40 | 65 |
-| EG | 6 | 15 | 32 | 60 | 100 | 150 |
+| MG | 2 | 6 | 12 | 24 | 42 | 70 |
+| EG | 6 | 15 | 32 | 60 | 105 | 170 |
 
-Passed-pawn scoring does not yet account for the king's distance or who is
-faster in a race.
+For advanced passers (relative rank 4 or more), endgame king proximity is
+added. Let `ownDistance` be the Manhattan distance from the friendly king to
+the promotion square and `enemyDistance` the same for the enemy king. The term
+is `(enemyDistance - ownDistance) * relativeRank`, contributing
+`clamp(term / 2, -40, 40)` MG and `clamp(term * 2, -120, 120)` EG. This rewards
+escorting the passer and penalises a defender that is far from the promotion
+square.
 
 ## Space
 
@@ -105,11 +130,12 @@ no separate open-file penalty beyond the missing-pawn shelter term.
 
 ### Enemy attack pressure
 
-The king ring is the king's square plus its adjacent squares. For every enemy
-knight, bishop, rook and queen, count how many ring squares it attacks:
+The king ring is the king's square plus its adjacent squares.
 
-- units += hits * weight, with knight 4, bishop 3, rook 4, queen 7;
-- attackers++ if the piece hits the ring at least once.
+- Enemy pawn attacks on the ring add `2 * hits` to units and count as attackers.
+- For every enemy knight, bishop, rook and queen, count how many ring squares it
+  attacks: `units += hits * weight`, with knight 4, bishop 3, rook 4, queen 7;
+  `attackers++` if the piece hits the ring at least once.
 
 With units > 0:
 
@@ -120,8 +146,23 @@ danger = min(danger, 500)
 score -= danger (MG), danger / 4 (EG)
 ```
 
-Enemy pawn attacks on the ring are not counted yet. King safety is symmetric
-and applies to both kings independently.
+King safety is symmetric and applies to both kings independently.
+
+## Endgame mop-up
+
+When one side has only a king and the other side has at least one queen or
+rook, the stronger side gets a mop-up score for driving the lone king toward
+the edge and bringing its own king closer:
+
+```
+edgeDistance = min(file, 7-file) + min(rank, 7-rank)  // 0 corner .. 6 centre
+kingDistance = Manhattan distance between the two kings
+mop = (6 - edgeDistance) * 18 + (14 - kingDistance) * 8
+```
+
+`mopUpBonus(WHITE) - mopUpBonus(BLACK)` is scaled by `(24 - phase) / 24` and
+added to white's score. This is an evaluation guide for conversion, not a
+tablebase or a proof of a win.
 
 ## Tempo
 

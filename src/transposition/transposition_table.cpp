@@ -65,6 +65,19 @@ void TranspositionTable::newSearch() {
     if(generation_ == 0) generation_ = 1;
 }
 
+int TranspositionTable::hashfull() const {
+    if(!entries_ || entryCount_ == 0) return 0;
+    constexpr std::size_t samples = 1000;
+    const std::size_t step = std::max<std::size_t>(1, entryCount_ / samples);
+    int used = 0;
+    int seen = 0;
+    for(std::size_t i = 0; i < entryCount_ && seen < static_cast<int>(samples); i += step) {
+        if(entries_[i].data.load(std::memory_order_relaxed) != 0) ++used;
+        ++seen;
+    }
+    return seen == 0 ? 0 : (used * 1000) / seen;
+}
+
 TTProbe TranspositionTable::probe(Bitboard key) const {
     TTProbe result;
     if(!entries_ || key == 0) return result;

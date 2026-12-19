@@ -1,0 +1,12 @@
+Rainbow match summary
+engine A: Rainbow-0.1.1-A (build/bin/rainbow.exe)
+engine B: Rainbow-0.1.1-B (build/bin/rainbow.exe)
+time control: movetime 100 ms
+games: 4 played, 0 without result
+W-D-L for engine A: 0-1-3
+score: 12.50% (0.1250)
+95% score interval (normal approx): 0.00% .. 33.72%
+estimated Elo difference A-B: -338.0 (95% interval -inf .. -117.4)
+elapsed: 35.4 s
+PGN: match/pgn/rainbow-0.1.1-selfplay.pgn
+Note: the Elo interval is approximate and wide for small game counts.

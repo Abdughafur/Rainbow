@@ -35,7 +35,12 @@ void generatePseudoLegal(const Board& board, MoveList& out);
 
 // Fully legal move generation. Castling legality, pins, en passant discovered
 // checks and king safety are all handled.
-MoveList generateLegal(Board board);
+//
+// The mutable overload makes and unmakes moves in place, restoring the board
+// exactly. It avoids copying the board and its undo history at every search
+// node. The const overload copies the board and calls the same generator.
+MoveList generateLegal(Board& board);
+MoveList generateLegal(const Board& board);
 
 // True when from/to/promotion are equal. Flags are ignored, so this also
 // matches a transposition-table move (which stores only 16 bits).

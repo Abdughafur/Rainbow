@@ -2,44 +2,16 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <thread>
 
 namespace rainbow {
 
-void setSearchDeadlines(SearchShared& shared, std::uint64_t start) {
-    const SearchLimits& limits = shared.limits;
-    std::uint64_t hard = 0;
-    std::uint64_t soft = 0;
-    constexpr std::uint64_t ms = 1'000'000ULL;
+namespace {
 
-    if(limits.movetime > 0) {
-        // Leave a small safety margin so bestmove arrives before the GUI's
-        // deadline. Never allocate less than half of a very short limit.
-        const std::uint64_t budget = static_cast<std::uint64_t>(limits.movetime) * ms;
-        const std::uint64_t overhead = std::min<std::uint64_t>(budget / 20, 20 * ms);
-        hard = start + budget - overhead;
-        soft = hard;
-    } else {
-        // SearchManager copies the side-to-move clock into wtime/winc before
-        // calling this function, so the same code handles both colours.
-        const std::int64_t timeLeft = limits.wtime;
-        const std::int64_t increment = limits.winc;
-        if(timeLeft > 0) {
-            const int moves = limits.movestogo > 0 ? std::max(1, limits.movestogo) : 28;
-            double allocation = static_cast<double>(timeLeft) / moves +
-                                static_cast<double>(increment) * 0.75;
-            // Do not burn the whole clock on one move unless it is the only
-            // move before the next time control.
-            allocation = std::min(allocation, static_cast<double>(timeLeft) * 0.8);
-            allocation = std::max(allocation, 1.0);
-            const std::uint64_t allocNs = static_cast<std::uint64_t>(allocation * 1'000'000.0);
-            soft = start + allocNs * 55 / 100;
-            hard = start + allocNs * 88 / 100;
-        }
-    }
-    shared.hardDeadlineNs.store(hard, std::memory_order_relaxed);
-    shared.softDeadlineNs.store(soft, std::memory_order_relaxed);
-}
+constexpr std::uint64_t Ms = 1'000'000ULL;
+
+} // namespace
 
 Searcher::Searcher(SearchShared& shared, int id, bool mainThread)
     : shared_(shared), id_(id), mainThread_(mainThread) {
@@ -146,6 +118,10 @@ Searcher::RootResult Searcher::rootSearch(Board& board, int depth, int alpha, in
 
     for(int i = 0; i < count; ++i) {
         const Move m = ordered[static_cast<std::size_t>(i)].move;
+        if(mainThread_ && depth >= 6 && i > 0 && (i % 4 == 0)) {
+            emitCurrMove(depth, m, i + 1);
+        }
+        moveStack_[0] = m;
         board.makeMove(m);
         int score;
         if(i == 0) {
@@ -173,6 +149,7 @@ Searcher::RootResult Searcher::rootSearch(Board& board, int depth, int alpha, in
                 for(int k = 1; k < len; ++k) result.pv.push_back(pvTable_[1][k]);
                 if(alpha >= beta) {
                     if(m.isQuiet()) orderer_.updateQuiet(board, m, depth, 0);
+                    else if(m.isCapture()) orderer_.updateCapture(board, m, depth);
                     cutoff = true;
                     break;
                 }
@@ -222,26 +199,34 @@ int Searcher::quiescence(Board& board, int alpha, int beta, int ply) {
         return inCheck ? -MATE + ply : 0;
     }
 
+    const Move prevMove = ply > 0 ? moveStack_[ply - 1] : Move::none();
     // Order captures and promotions first. Quiet moves are only considered as
     // evasions when the side to move is in check.
     std::array<int, MAX_MOVES> scores{};
     for(int i = 0; i < moves.size(); ++i) {
         const Move m = moves[i];
-        int s = orderer_.score(board, m, Move::none(), ply);
+        int s = orderer_.score(board, m, Move::none(), ply, prevMove);
         if(!inCheck && m.isQuiet()) s = -1'000'000;
         scores[static_cast<std::size_t>(i)] = s;
     }
     moves.sortByScore(scores);
 
     static constexpr int victimValue[7] = {0, 100, 320, 330, 500, 900, 0};
-    for(Move m : moves) {
+    for(int i = 0; i < moves.size(); ++i) {
+        const Move m = moves[i];
         if(!inCheck && m.isQuiet()) continue;
-        if(!inCheck && !m.isPromotion()) {
-            // Delta pruning: even winning this capture cannot lift alpha enough.
+        if(!inCheck && m.isCapture() && !m.isPromotion()) {
+            // Skip exchanges that lose material and captures that cannot lift
+            // alpha even with a generous margin.
+            if(staticExchangeEvaluation(board, m) < 0) continue;
             const PieceType victim = m.isEnPassant() ? PAWN : pieceType(board.pieceOn(m.to()));
             if(standPat + victimValue[victim] + 200 < alpha) continue;
+        } else if(!inCheck && m.isPromotion()) {
+            // A promotion can raise alpha even without a capture; keep it.
         }
 
+        moveStack_[ply] = m;
+        nullStack_[ply] = false;
         board.makeMove(m);
         const int score = -quiescence(board, -beta, -alpha, ply + 1);
         board.unmakeMove();
@@ -252,7 +237,10 @@ int Searcher::quiescence(Board& board, int alpha, int beta, int ply) {
             if(score > alpha) {
                 alpha = score;
                 updatePV(ply, m);
-                if(alpha >= beta) break;
+                if(alpha >= beta) {
+                    if(m.isCapture()) orderer_.updateCapture(board, m, 1);
+                    break;
+                }
             }
         }
     }
@@ -277,6 +265,9 @@ int Searcher::negamax(Board& board, int depth, int alpha, int beta, int ply, boo
         if(alpha >= beta) return alpha;
     }
 
+    const bool parentWasNull = ply > 0 && nullStack_[ply - 1];
+    nullStack_[ply] = false;
+
     const bool inCheck = board.inCheck();
     if(depth <= 0) return quiescence(board, alpha, beta, ply);
     if(inCheck && ply < MAX_PLY - 8) ++depth; // check extension
@@ -300,21 +291,30 @@ int Searcher::negamax(Board& board, int depth, int alpha, int beta, int ply, boo
         staticEval = shared_.evaluator->evaluate(board);
     }
     evalStack_[ply] = staticEval;
+    const bool improving = !inCheck && ply >= 2 && evalStack_[ply - 2] != VALUE_NONE &&
+                           staticEval > evalStack_[ply - 2];
 
     if(!isPV && !inCheck && beta > -MATE_IN_MAX_PLY) {
         // Reverse futility pruning: if static evaluation is far above beta,
         // assume the position is already good enough.
-        if(depth <= 6 && staticEval - 80 * depth >= beta) return staticEval;
+        if(depth <= 6) {
+            const int margin = (65 + (improving ? 25 : 0)) * depth;
+            if(staticEval - margin >= beta) return staticEval;
+        }
 
-        // Null move pruning. Not used in check, in zugzwang-prone pawn-only
-        // endings, or when beta is already a mate score.
+        // Null move pruning. Not used in check, after a null move, in
+        // zugzwang-prone pawn-only endings, or when beta is already a mate.
         const bool nonPawn = Evaluator::nonPawnMaterial(board, us) > 0;
-        if(depth >= 3 && staticEval >= beta && nonPawn && beta < MATE_IN_MAX_PLY) {
+        if(!parentWasNull && depth >= 3 && staticEval >= beta && nonPawn &&
+           beta < MATE_IN_MAX_PLY) {
             int reduction = 2 + depth / 4 + std::min(3, (staticEval - beta) / 200);
             reduction = std::min(reduction, depth - 1);
+            nullStack_[ply] = true;
+            moveStack_[ply] = Move::none(); // no real previous move in a null line
             board.makeNullMove();
             const int score = -negamax(board, depth - 1 - reduction, -beta, -beta + 1, ply + 1, false);
             board.unmakeNullMove();
+            nullStack_[ply] = false;
             if(stopped()) return 0;
             if(score >= beta) {
                 return score > MATE_IN_MAX_PLY ? beta : score;
@@ -327,9 +327,10 @@ int Searcher::negamax(Board& board, int depth, int alpha, int beta, int ply, boo
         return inCheck ? -MATE + ply : 0;
     }
 
+    const Move prevMove = ply > 0 ? moveStack_[ply - 1] : Move::none();
     std::array<int, MAX_MOVES> scores{};
     for(int i = 0; i < moves.size(); ++i) {
-        scores[static_cast<std::size_t>(i)] = orderer_.score(board, moves[i], ttMove, ply);
+        scores[static_cast<std::size_t>(i)] = orderer_.score(board, moves[i], ttMove, ply, prevMove);
     }
     moves.sortByScore(scores);
 
@@ -338,16 +339,27 @@ int Searcher::negamax(Board& board, int depth, int alpha, int beta, int ply, boo
     Move bestMove;
     int movesSearched = 0;
 
-    for(Move m : moves) {
+    for(int i = 0; i < moves.size(); ++i) {
+        const Move m = moves[i];
+        const int moveScore = scores[static_cast<std::size_t>(i)];
         const bool quiet = m.isQuiet();
 
         // Futility pruning for late quiet moves. Applies only at shallow depth
         // and when not in check; captures and promotions are never pruned here.
         if(!isPV && !inCheck && movesSearched > 0 && depth <= 5 && quiet &&
-           staticEval != VALUE_NONE && staticEval + 100 + 85 * depth <= alpha) {
+           staticEval != VALUE_NONE &&
+           staticEval + (improving ? 120 : 85) + 85 * depth <= alpha) {
+            continue;
+        }
+        // Late move pruning: very late quiet moves in shallow non-PV nodes are
+        // skipped only when static evaluation is clearly below alpha.
+        if(!isPV && !inCheck && quiet && depth <= 3 && movesSearched >= 4 * depth &&
+           staticEval != VALUE_NONE && staticEval + 120 + 80 * depth <= alpha) {
             continue;
         }
 
+        moveStack_[ply] = m;
+        nullStack_[ply] = false;
         board.makeMove(m);
         int score;
         if(movesSearched == 0) {
@@ -355,10 +367,12 @@ int Searcher::negamax(Board& board, int depth, int alpha, int beta, int ply, boo
         } else {
             int reduction = 0;
             if(depth >= 3 && movesSearched >= 3 && quiet && !inCheck) {
-                reduction = 1;
-                if(movesSearched >= 6) ++reduction;
-                if(movesSearched >= 12 && depth >= 6) ++reduction;
-                reduction = std::min(reduction, depth - 2);
+                double r = 0.65 + std::log(static_cast<double>(depth)) *
+                                    std::log(static_cast<double>(movesSearched)) / 2.25;
+                if(!isPV) r += 0.75;
+                if(improving) r -= 0.40;
+                if(moveScore >= MoveOrderer::KILLER_2) r -= 1.0;
+                reduction = std::clamp(static_cast<int>(r), 0, std::max(0, depth - 2));
             }
             score = -negamax(board, depth - 1 - reduction, -alpha - 1, -alpha, ply + 1, false);
             if(score > alpha && reduction > 0) {
@@ -379,7 +393,8 @@ int Searcher::negamax(Board& board, int depth, int alpha, int beta, int ply, boo
                 alpha = score;
                 if(isPV) updatePV(ply, m);
                 if(alpha >= beta) {
-                    if(quiet) orderer_.updateQuiet(board, m, depth, ply);
+                    if(quiet) orderer_.updateQuiet(board, m, depth, ply, prevMove);
+                    else if(m.isCapture()) orderer_.updateCapture(board, m, depth);
                     break;
                 }
             }
@@ -401,8 +416,9 @@ int Searcher::negamax(Board& board, int depth, int alpha, int beta, int ply, boo
 void Searcher::emitInfo(int depth, const RootLine& line, int multiPVCount) const {
     if(!shared_.info) return;
     const std::uint64_t start = shared_.startNs.load(std::memory_order_relaxed);
-    const std::uint64_t elapsedNs = nowNs() > start ? nowNs() - start : 1;
-    const std::uint64_t elapsedMs = std::max<std::uint64_t>(1, elapsedNs / 1'000'000ULL);
+    const std::uint64_t now = nowNs();
+    const std::uint64_t elapsedNs = now > start ? now - start : 1;
+    const std::uint64_t elapsedMs = std::max<std::uint64_t>(1, elapsedNs / Ms);
     const std::uint64_t nodes = shared_.nodes.load(std::memory_order_relaxed);
     const std::uint64_t nps = start > 0 ? (nodes * 1'000'000'000ULL) / elapsedNs : 0;
 
@@ -420,9 +436,29 @@ void Searcher::emitInfo(int depth, const RootLine& line, int multiPVCount) const
     }
     out += " nodes " + std::to_string(nodes);
     out += " nps " + std::to_string(nps);
+    out += " hashfull " + std::to_string(shared_.tt->hashfull());
     out += " time " + std::to_string(elapsedMs);
     out += " pv";
     for(Move m : line.pv) out += " " + moveToString(m);
+    shared_.info(out);
+}
+
+void Searcher::emitCurrMove(int depth, Move move, int number) const {
+    if(!mainThread_ || !shared_.info) return;
+    const std::uint64_t start = shared_.startNs.load(std::memory_order_relaxed);
+    const std::uint64_t now = nowNs();
+    const std::uint64_t elapsedNs = now > start ? now - start : 1;
+    const std::uint64_t elapsedMs = std::max<std::uint64_t>(1, elapsedNs / Ms);
+    const std::uint64_t nodes = shared_.nodes.load(std::memory_order_relaxed);
+    const std::uint64_t nps = start > 0 ? (nodes * 1'000'000'000ULL) / elapsedNs : 0;
+    std::string out = "info depth " + std::to_string(depth);
+    out += " seldepth " + std::to_string(selDepth_);
+    out += " nodes " + std::to_string(nodes);
+    out += " nps " + std::to_string(nps);
+    out += " hashfull " + std::to_string(shared_.tt->hashfull());
+    out += " time " + std::to_string(elapsedMs);
+    out += " currmove " + moveToString(move);
+    out += " currmovenumber " + std::to_string(number);
     shared_.info(out);
 }
 
@@ -432,25 +468,49 @@ Move Searcher::iterativeDeepening(Board root, int maxDepth, int multiPV) {
     previousBest_ = Move::none();
     selDepth_ = 0;
     checkCounter_ = 0;
+    for(int i = 0; i < MAX_PLY; ++i) {
+        moveStack_[i] = Move::none();
+        nullStack_[i] = false;
+        evalStack_[i] = VALUE_NONE;
+    }
 
     const int kLines = std::clamp(multiPV, 1, 8);
     const int startDepth = mainThread_ ? 1 : 1 + (id_ % 3);
     int lastCompletedScore = 0;
     bool hasCompletedScore = false;
     Move threadBest;
-    const bool unbounded = shared_.limits.infinite || shared_.limits.ponder;
+    int completedDepth = 0;
+    Move stabilityBest;
+    int stabilityScore = 0;
+    bool hasStabilityScore = false;
+    int bestStableCount = 0;
+    int scoreStableCount = 0;
+    std::uint64_t lastIterationNs = 0;
 
     int depth = startDepth;
     for(; depth <= maxDepth; ++depth) {
         if(stopped()) break;
-        if(mainThread_ && depth > 1) {
-            const std::uint64_t soft = shared_.softDeadlineNs.load(std::memory_order_relaxed);
-            if(soft != 0 && !shared_.limits.infinite && !shared_.pondering.load(std::memory_order_relaxed) &&
-               nowNs() >= soft) {
-                break;
+        if(mainThread_) {
+            const bool unlimited = shared_.limits.infinite ||
+                                   shared_.pondering.load(std::memory_order_relaxed);
+            if(!unlimited) {
+                const std::uint64_t now = nowNs();
+                const std::uint64_t start = shared_.startNs.load(std::memory_order_relaxed);
+                const std::uint64_t hard = shared_.hardDeadlineNs.load(std::memory_order_relaxed);
+                const std::uint64_t alloc = shared_.allocationNs.load(std::memory_order_relaxed);
+                const bool bestStable = bestStableCount >= 2;
+                const bool scoreStable = scoreStableCount >= 2;
+                const std::uint64_t soft = shared_.timeManager.dynamicSoft(
+                    start, shared_.softDeadlineNs.load(std::memory_order_relaxed),
+                    hard, alloc, completedDepth, bestStable, scoreStable);
+                if((soft != 0 && now >= soft && completedDepth > 0) ||
+                   !shared_.timeManager.shouldStartNextIteration(now, hard, lastIterationNs)) {
+                    break;
+                }
             }
         }
 
+        const std::uint64_t iterationStart = nowNs();
         std::vector<RootLine> lines;
         std::vector<Move> excluded;
         bool iterationComplete = true;
@@ -481,17 +541,34 @@ Move Searcher::iterativeDeepening(Board root, int maxDepth, int multiPV) {
             lines.push_back(std::move(line));
             excluded.push_back(rr.best);
         }
-        if(!iterationComplete) break;
+        if(!iterationComplete || lines.empty()) break;
+
+        const bool stableBest = completedDepth > 0 && sameMove(stabilityBest, lines[0].best);
+        const bool stableScore = hasStabilityScore &&
+                                 std::abs(lines[0].score - stabilityScore) <= 20;
+        if(completedDepth == 0) {
+            bestStableCount = 0;
+            scoreStableCount = 0;
+        } else {
+            bestStableCount = stableBest ? bestStableCount + 1 : 0;
+            scoreStableCount = stableScore ? scoreStableCount + 1 : 0;
+        }
+        stabilityBest = lines[0].best;
+        stabilityScore = lines[0].score;
+        hasStabilityScore = true;
 
         lastCompletedScore = lines[0].score;
         hasCompletedScore = true;
         threadBest = lines[0].best;
+        completedDepth = depth;
+        lastIterationNs = nowNs() > iterationStart ? nowNs() - iterationStart : 1;
         updateSharedBest(lines[0].best, lines[0].score, depth);
 
         if(mainThread_) {
             for(const RootLine& line : lines) emitInfo(depth, line, kLines);
             const int softDepthLimit = shared_.limits.depth;
-            if(!shared_.pondering.load(std::memory_order_relaxed) && softDepthLimit > 0 && depth >= softDepthLimit) {
+            if(!shared_.pondering.load(std::memory_order_relaxed) && softDepthLimit > 0 &&
+               depth >= softDepthLimit) {
                 break;
             }
         }
@@ -519,7 +596,6 @@ Move Searcher::iterativeDeepening(Board root, int maxDepth, int multiPV) {
         }
     }
 
-    (void)unbounded;
     return threadBest;
 }
 

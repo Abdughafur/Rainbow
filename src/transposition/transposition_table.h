@@ -47,6 +47,10 @@ public:
     std::size_t sizeMB() const { return sizeMB_; }
     std::uint8_t generation() const { return generation_; }
 
+    // Permille of sampled slots that currently hold a non-empty entry.
+    // Sampling keeps this O(1) for UCI info output during search.
+    int hashfull() const;
+
 private:
     struct Entry {
         std::atomic<std::uint64_t> key{0};

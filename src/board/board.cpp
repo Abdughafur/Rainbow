@@ -36,6 +36,10 @@ Board::Board() {
     // start position here would recurse forever. Callers that need a game use
     // setStartPosition() or setFromFen().
     clearBoard();
+    // Search and perft repeatedly make and unmake moves. Keeping capacity for
+    // a long line avoids vector reallocations in the hot path. Copies still
+    // carry their own history, which is required for repetition detection.
+    undo_.reserve(256);
 }
 
 void Board::clearBoard() {

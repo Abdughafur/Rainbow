@@ -5,6 +5,7 @@
 #include "movegen/movegen.h"
 #include "search/move_ordering.h"
 #include "search/search.h"
+#include "search/time_manager.h"
 #include "transposition/transposition_table.h"
 
 #include <array>
@@ -19,17 +20,20 @@
 namespace rainbow {
 
 // State shared by the main searcher and Lazy SMP helpers. Only atomics and a
-// small mutex-protected best-move slot are shared between threads.
+// small mutex-protected best-move slot are shared between threads. TimeManager
+// is configured before any worker starts and is read-only during search.
 struct SearchShared {
     TranspositionTable* tt = nullptr;
     const Evaluator* evaluator = nullptr;
     SearchLimits limits;
+    TimeManager timeManager;
     std::atomic<bool> stop{false};
     std::atomic<bool> pondering{false};
     std::atomic<std::uint64_t> nodes{0};
     std::atomic<std::uint64_t> startNs{0};
     std::atomic<std::uint64_t> hardDeadlineNs{0};
     std::atomic<std::uint64_t> softDeadlineNs{0};
+    std::atomic<std::uint64_t> allocationNs{0};
     std::function<void(const std::string&)> info;
     std::mutex bestMutex;
     Move sharedBest;
@@ -43,10 +47,6 @@ inline std::uint64_t nowNs() {
     return static_cast<std::uint64_t>(
         std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count());
 }
-
-// Computes soft and hard deadlines from the limits. If pondering is active the
-// caller must call this again at ponderhit with a fresh start time.
-void setSearchDeadlines(SearchShared& shared, std::uint64_t start);
 
 class Searcher {
 public:
@@ -74,7 +74,7 @@ private:
         std::vector<Move> pv;
     };
 
-    // Negamax with alpha-beta, PVS, TT, null move, LMR and futility pruning.
+    // Negamax with alpha-beta, PVS, TT, null move, LMR, SEE and futility pruning.
     int negamax(Board& board, int depth, int alpha, int beta, int ply, bool isPV);
     // Quiescence search over captures and promotions; evasions when in check.
     int quiescence(Board& board, int alpha, int beta, int ply);
@@ -86,6 +86,7 @@ private:
     void updatePV(int ply, Move move);
     void updateSharedBest(Move move, int score, int depth);
     void emitInfo(int depth, const RootLine& line, int multiPVCount) const;
+    void emitCurrMove(int depth, Move move, int number) const;
     int pullRootScore(Move move) const;
     void storeRootScore(Move move, int score);
 
@@ -96,6 +97,8 @@ private:
     Move pvTable_[MAX_PLY][MAX_PLY]{};
     int pvLength_[MAX_PLY]{};
     int evalStack_[MAX_PLY]{};
+    Move moveStack_[MAX_PLY]{};
+    bool nullStack_[MAX_PLY]{};
     std::array<int, 32768> rootScores_{};
     Move previousBest_;
     int selDepth_ = 0;

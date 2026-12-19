@@ -65,6 +65,17 @@ EvalTerms evaluateKingSafety(const Board& board, Color color) {
     int attackers = 0;
     static constexpr int weights[6] = {0, 0, 4, 3, 4, 7};
 
+    // Pawn pressure on the king ring opens lines for the heavier pieces.
+    Bitboard enemyPawns = board.pieces(enemy, PAWN);
+    while(enemyPawns) {
+        const Square sq = popLSBSquare(enemyPawns);
+        const int hits = popcount(PawnAttacks[enemy][sq] & ring);
+        if(hits > 0) {
+            units += 2 * hits;
+            ++attackers;
+        }
+    }
+
     for(PieceType pt : {KNIGHT, BISHOP, ROOK, QUEEN}) {
         Bitboard pieces = board.pieces(enemy, pt);
         while(pieces) {

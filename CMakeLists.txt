@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 
-project(Rainbow VERSION 0.1.0 LANGUAGES CXX)
+project(Rainbow VERSION 0.1.1 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -13,6 +13,7 @@ endif()
 option(RAINBOW_BUILD_TESTS "Build Rainbow tests" ON)
 option(RAINBOW_BUILD_BENCHMARKS "Build Rainbow benchmarks" ON)
 option(RAINBOW_ENABLE_SANITIZERS "Enable address and undefined behaviour sanitizers" OFF)
+option(RAINBOW_ENABLE_LTO "Enable link-time optimization in Release builds" OFF)
 
 find_package(Threads REQUIRED)
 
@@ -30,6 +31,7 @@ add_library(rainbow_core STATIC
     src/nnue/nnue.cpp
     src/transposition/transposition_table.cpp
     src/search/move_ordering.cpp
+    src/search/time_manager.cpp
     src/search/search.cpp
     src/search/searcher.cpp
     src/uci/uci.cpp
@@ -58,6 +60,16 @@ if(MINGW)
     target_link_options(rainbow_core PUBLIC -static)
 endif()
 
+if(RAINBOW_ENABLE_LTO AND NOT MSVC AND NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
+    include(CheckIPOSupported)
+    check_ipo_supported(RESULT RAINBOW_IPO_OK OUTPUT RAINBOW_IPO_OUTPUT)
+    if(RAINBOW_IPO_OK)
+        set_target_properties(rainbow_core PROPERTIES INTERPROCEDURAL_OPTIMIZATION TRUE)
+    else()
+        message(WARNING "LTO requested but not supported: ${RAINBOW_IPO_OUTPUT}")
+    endif()
+endif()
+
 if(RAINBOW_ENABLE_SANITIZERS AND NOT MSVC)
     target_compile_options(rainbow_core PUBLIC -fsanitize=address,undefined -fno-omit-frame-pointer)
     target_link_options(rainbow_core PUBLIC -fsanitize=address,undefined)
@@ -79,6 +91,11 @@ if(RAINBOW_BUILD_TESTS)
     target_link_libraries(rainbow_regression PRIVATE rainbow_core)
     rainbow_set_warnings(rainbow_regression)
     add_test(NAME regression COMMAND rainbow_regression)
+
+    add_executable(rainbow_tactical tests/tactical/tactical_tests.cpp)
+    target_link_libraries(rainbow_tactical PRIVATE rainbow_core)
+    rainbow_set_warnings(rainbow_tactical)
+    add_test(NAME tactical COMMAND rainbow_tactical)
 
     find_program(RAINBOW_PYTHON NAMES python3 python)
     if(RAINBOW_PYTHON)

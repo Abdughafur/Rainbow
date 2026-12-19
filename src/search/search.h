@@ -20,6 +20,7 @@ struct SearchLimits {
     int winc = 0;
     int binc = 0;
     int movestogo = 0;
+    int moveOverhead = 30;  // milliseconds reserved for GUI/process latency
     bool infinite = false;
     bool ponder = false;
 };

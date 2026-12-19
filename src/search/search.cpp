@@ -21,6 +21,7 @@ struct SearchManager::Impl {
     // search() consumes any request that arrived during thread startup.
     std::atomic<bool> stopRequested{false};
     std::atomic<std::uint32_t> bestRaw{0};
+    std::mutex sharedMutex; // guards the shared pointer during startup/stop
     std::unique_ptr<SearchShared> shared;
 
     Impl(TranspositionTable& t, const Evaluator& e) : tt(t), evaluator(e) {}
@@ -45,16 +46,22 @@ void SearchManager::prepareSearch() {
 
 void SearchManager::stop() {
     impl_->stopRequested.store(true, std::memory_order_relaxed);
+    std::lock_guard<std::mutex> lock(impl_->sharedMutex);
     if(impl_->shared) impl_->shared->stop.store(true, std::memory_order_relaxed);
 }
 
 void SearchManager::ponderhit() {
-    if(!impl_ || !impl_->shared) return;
+    if(!impl_) return;
+    std::lock_guard<std::mutex> lock(impl_->sharedMutex);
+    if(!impl_->shared) return;
     SearchShared& shared = *impl_->shared;
     if(shared.pondering.exchange(false, std::memory_order_relaxed)) {
         const std::uint64_t now = nowNs();
         shared.startNs.store(now, std::memory_order_relaxed);
-        setSearchDeadlines(shared, now);
+        const TimeDeadlines deadlines = shared.timeManager.calculate(now, false);
+        shared.hardDeadlineNs.store(deadlines.hardNs, std::memory_order_relaxed);
+        shared.softDeadlineNs.store(deadlines.softNs, std::memory_order_relaxed);
+        shared.allocationNs.store(deadlines.allocationNs, std::memory_order_relaxed);
     }
 }
 
@@ -89,20 +96,23 @@ void SearchManager::search(const Board& root, const SearchLimits& limits, int mu
         }
     }
     shared->limits = effective;
+    shared->timeManager.configure(effective, effective.moveOverhead);
     shared->pondering.store(effective.ponder, std::memory_order_relaxed);
     shared->stop.store(false, std::memory_order_relaxed);
     shared->nodes.store(0, std::memory_order_relaxed);
     const std::uint64_t start = nowNs();
     shared->startNs.store(start, std::memory_order_relaxed);
-    if(!effective.ponder) setSearchDeadlines(*shared, start);
-    else {
-        shared->hardDeadlineNs.store(0, std::memory_order_relaxed);
-        shared->softDeadlineNs.store(0, std::memory_order_relaxed);
-    }
+    const TimeDeadlines deadlines = shared->timeManager.calculate(start, effective.ponder);
+    shared->hardDeadlineNs.store(deadlines.hardNs, std::memory_order_relaxed);
+    shared->softDeadlineNs.store(deadlines.softNs, std::memory_order_relaxed);
+    shared->allocationNs.store(deadlines.allocationNs, std::memory_order_relaxed);
 
     impl_->tt.newSearch();
     impl_->bestRaw.store(0, std::memory_order_release);
-    impl_->shared = std::move(shared);
+    {
+        std::lock_guard<std::mutex> lock(impl_->sharedMutex);
+        impl_->shared = std::move(shared);
+    }
     SearchShared& sh = *impl_->shared;
     if(impl_->stopRequested.exchange(false, std::memory_order_relaxed)) {
         sh.stop.store(true, std::memory_order_relaxed);
